@@ -38,6 +38,11 @@ def dest_is_ssh(ssh: SSH | None) -> SSH | None:
     return ssh if ssh and ssh.dest_folder_prefix else None
 
 
+def src_is_ssh(ssh: SSH | None) -> SSH | None:
+    """Returns the SSH object only if the source is remote."""
+    return ssh if ssh and ssh.src_folder_prefix else None
+
+
 COLORS = {
     "green": "\033[92m",
     "magenta": "\033[95m",
@@ -622,7 +627,7 @@ def get_rsync_flags(
         rsync_flags += rsync_append_flags.split()
 
     if (
-        get_file_system_type(src_folder, ssh).lower() == "fat"
+        get_file_system_type(src_folder, src_is_ssh(ssh)).lower() == "fat"
         or get_file_system_type(dest_folder, dest_is_ssh(ssh)).lower() == "fat"
     ):
         log_info("File-system is a version of FAT.")
@@ -821,7 +826,7 @@ def backup(
         allow_host_only=allow_host_only,
     )
 
-    if not test_file_exists_src(src_folder, ssh):
+    if not test_file_exists_src(src_folder, src_is_ssh(ssh)):
         log_error(f"Source folder '{src_folder}' does not exist - aborting.")
         sys.exit(1)
 

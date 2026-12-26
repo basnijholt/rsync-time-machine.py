@@ -15,6 +15,7 @@ import pytest
 import rsync_time_machine
 from rsync_time_machine import (
     SSH,
+    CmdResult,
     backup,
     backup_marker_path,
     check_dest_is_backup_folder,
@@ -24,12 +25,14 @@ from rsync_time_machine import (
     find_backups,
     get_absolute_path,
     get_link_dest_option,
+    get_rsync_flags,
     handle_ssh,
     mkdir,
     parse_ssh,
     parse_ssh_pattern,
     rm_dir,
     run_cmd,
+    src_is_ssh,
 )
 
 rsync_time_machine.VERBOSE = True
@@ -320,6 +323,101 @@ def test_handle_ssh() -> None:
     assert src_folder == "/path/to/src"
     assert dest_folder == "/path/to/dest"
     assert ssh is None
+
+
+def test_src_is_ssh() -> None:
+    """Test the src_is_ssh function."""
+    remote_src = SSH(
+        "user@example.com:",
+        "",
+        "ssh -p 22 user@example.com",
+        "/path/to/src",
+        "/path/to/dest",
+        "22",
+        None,
+    )
+    remote_dest = SSH(
+        "",
+        "user@example.com:",
+        "ssh -p 22 user@example.com",
+        "/path/to/src",
+        "/path/to/dest",
+        "22",
+        None,
+    )
+    assert src_is_ssh(remote_src) == remote_src
+    assert src_is_ssh(remote_dest) is None
+    assert src_is_ssh(None) is None
+
+
+def test_get_rsync_flags_checks_source_locally_when_only_dest_is_remote() -> None:
+    """A local source must be inspected locally even when the destination is remote."""
+    ssh = SSH(
+        "",
+        "user@example.com:",
+        "ssh -p 22 user@example.com",
+        "/local/src",
+        "/remote/dest",
+        "22",
+        None,
+    )
+    calls: list[tuple[str, SSH | None]] = []
+
+    def fake_run_cmd(cmd: str, ssh: SSH | None = None) -> CmdResult:
+        calls.append((cmd, ssh))
+        return CmdResult("", "", 0)
+
+    with patch("rsync_time_machine.run_cmd", side_effect=fake_run_cmd):
+        get_rsync_flags("/local/src", "/remote/dest", "", "", ssh)
+
+    src_calls = [c for c in calls if c[0] == "df -T '/local/src'"]
+    dest_calls = [c for c in calls if c[0] == "df -T '/remote/dest'"]
+    assert len(src_calls) == 1
+    assert src_calls[0][1] is None
+    assert len(dest_calls) == 1
+    assert dest_calls[0][1] == ssh
+
+
+@pytest.mark.parametrize(
+    ("src_folder", "dest_folder", "expect_ssh"),
+    [
+        ("/local/src", "user@example.com:/remote/dest", False),
+        ("user@example.com:/remote/src", "/local/dest", True),
+    ],
+)
+def test_backup_checks_source_on_correct_host(
+    tmp_path: Path,
+    *,
+    src_folder: str,
+    dest_folder: str,
+    expect_ssh: bool,
+) -> None:
+    """The source existence check must run on the host that holds the source."""
+    kw = {
+        "src_folder": src_folder,
+        "dest_folder": dest_folder,
+        "exclusion_file": "",
+        "log_dir": str(tmp_path / "logs"),
+        "auto_delete_log": True,
+        "expiration_strategy": "1:1",
+        "auto_expire": True,
+        "port": "22",
+        "id_rsa": "",
+        "rsync_set_flags": "",
+        "rsync_append_flags": "",
+        "rsync_get_flags": False,
+        "allow_host_only": False,
+        "dry_run": False,
+    }
+    with patch(
+        "rsync_time_machine.test_file_exists_src",
+        return_value=False,
+    ) as mock_exists, pytest.raises(SystemExit):
+        backup(**kw)  # type: ignore[arg-type]
+
+    assert mock_exists.call_count == 1
+    passed_ssh = mock_exists.call_args.args[1]
+    assert (passed_ssh is not None) is expect_ssh
 
 
 def test_expire_backups(tmp_path: Path) -> None:
